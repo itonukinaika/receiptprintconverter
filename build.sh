@@ -1,0 +1,1 @@
+clang -std=c11 -municode -s receiptprintconverter.c -o receiptprintconverter.exe -lgdi32 -lgdiplus
