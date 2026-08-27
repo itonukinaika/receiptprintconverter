@@ -17,6 +17,8 @@ job%i.ps
 User command (%f = filename, %p = path)
 C:\ReceiptPrintConverter\receiptprintconverter.exe %f
 ```
-- receiptprintconverter.iniを編集してGhostscriptのパスや、TSP800IIのプリンタ名を設定してください。
+- receiptprintconverter.iniを編集してGhostscriptのパスや、プリンタ名を設定してください。
+- IGNORE_LEFT=0, IGNORE_BOTTOM=0を調整して、余白切り落としの際に用紙の左端および下端から無視する距離（用紙に対する％）を指定すると、文字が印字されている範囲だけを切り出して印刷可能になり、用紙が無駄になりません。
+- 当院の環境では、IGNORE_LEFT=8, IGNORE_BOTTOM=11がベストな設定でした。
 - エラーはerrorlog.txtに出力されます
 

@@ -12,6 +12,10 @@ typedef struct {
     wchar_t target_printer_name[MAX_PATH];
     int printer_max_width_px;
     double print_scale;
+    wchar_t post_exec_cmd[MAX_PATH * 2];
+    int debug_mode;
+    int ignore_left;
+    int ignore_bottom;
 } AppConfig;
 
 AppConfig g_config;
@@ -65,6 +69,19 @@ void LogError(const wchar_t* message) {
     }
 }
 
+// --- 外部コマンド実行処理 ---
+void ExecutePostCmd() {
+    if (g_config.post_exec_cmd[0] == L'\0') {
+        return;
+    }
+
+    // ShellExecuteW を使用してコマンドを実行
+    //- verb: "open" (デフォルト)
+    //- file: コマンド文字列
+    //- parameters: NULL (コマンド文字列に引数が含まれているため)
+    ShellExecuteW(NULL, L"open", g_config.post_exec_cmd, NULL, NULL, SW_HIDE);
+}
+
 // --- 設定読み込み処理 ---
 BOOL LoadConfig() {
     wchar_t iniPath[MAX_PATH];
@@ -92,6 +109,11 @@ BOOL LoadConfig() {
         wchar_t scaleBuf[32];
         swprintf(scaleBuf, 32, L"%.2f", DEFAULT_PRINT_SCALE);
         WritePrivateProfileStringW(L"Settings", L"PRINT_SCALE", scaleBuf, iniPath);
+
+        // POSTEXEC の空行を生成
+        WritePrivateProfileStringW(L"Settings", L"POSTEXEC", L"", iniPath);
+        WritePrivateProfileStringW(L"Settings", L"IGNORE_LEFT", L"0", iniPath);
+        WritePrivateProfileStringW(L"Settings", L"IGNORE_BOTTOM", L"0", iniPath);
     }
 
     // 値の読み込み
@@ -99,13 +121,33 @@ BOOL LoadConfig() {
     GetPrivateProfileStringW(L"Settings", L"TARGET_PRINTER_NAME", DEFAULT_TARGET_PRINTER_NAME, g_config.target_printer_name, MAX_PATH, iniPath);
     
     wchar_t widthBuf[32];
-    GetPrivateProfileStringW(L"Settings", L"PRINTER_MAX_WIDTH_PX", L"832", widthBuf, 32, iniPath);
+    wchar_t defaultWidthBuf[32];
+    swprintf(defaultWidthBuf, 32, L"%d", DEFAULT_PRINTER_MAX_WIDTH_PX);
+    GetPrivateProfileStringW(L"Settings", L"PRINTER_MAX_WIDTH_PX", defaultWidthBuf, widthBuf, 32, iniPath);
     g_config.printer_max_width_px = _wtoi(widthBuf);
     
     wchar_t scaleBuf[32];
-    GetPrivateProfileStringW(L"Settings", L"PRINT_SCALE", L"0.65", scaleBuf, 32, iniPath);
+    wchar_t defaultScaleBuf[32];
+    swprintf(defaultScaleBuf, 32, L"%.2f", DEFAULT_PRINT_SCALE);
+    GetPrivateProfileStringW(L"Settings", L"PRINT_SCALE", defaultScaleBuf, scaleBuf, 32, iniPath);
     g_config.print_scale = _wtof(scaleBuf);
-    
+
+    // POSTEXEC の読み込み
+    GetPrivateProfileStringW(L"Settings", L"POSTEXEC", L"", g_config.post_exec_cmd, MAX_PATH * 2, iniPath);
+
+    // DEBUG の読み込み (自動生成はしない)
+    wchar_t debugBuf[32];
+    GetPrivateProfileStringW(L"Settings", L"DEBUG", L"0", debugBuf, 32, iniPath);
+    g_config.debug_mode = _wtoi(debugBuf);
+
+    wchar_t ignoreLeftBuf[32];
+    GetPrivateProfileStringW(L"Settings", L"IGNORE_LEFT", L"0", ignoreLeftBuf, 32, iniPath);
+    g_config.ignore_left = _wtoi(ignoreLeftBuf);
+
+    wchar_t ignoreBottomBuf[32];
+    GetPrivateProfileStringW(L"Settings", L"IGNORE_BOTTOM", L"0", ignoreBottomBuf, 32, iniPath);
+    g_config.ignore_bottom = _wtoi(ignoreBottomBuf);
+
     return TRUE;
 }
 
@@ -205,9 +247,12 @@ BOOL GetCropBounds(void* bitmap, GpRect* cropRect) {
     BYTE* scan0 = (BYTE*)bmpData.Scan0;
     INT stride = bmpData.Stride;
 
-    for (UINT y = 0; y < height; y++) {
+    UINT startX = (UINT)(width * (g_config.ignore_left / 100.0));
+    UINT endY = (UINT)(height * (1.0 - (g_config.ignore_bottom / 100.0)));
+
+    for (UINT y = 0; y < endY; y++) {
         BYTE* row = scan0 + (y * stride);
-        for (UINT x = 0; x < width; x++) {
+        for (UINT x = startX; x < width; x++) {
             BYTE b = row[x * 3];
             BYTE g = row[x * 3 + 1];
             BYTE r = row[x * 3 + 2];
@@ -274,10 +319,14 @@ int wmain(int argc, wchar_t* argv[]) {
 
     const wchar_t* psPath = argv[1];
 
-    wchar_t tempDir[MAX_PATH];
+    wchar_t exePath[MAX_PATH];
     wchar_t basePngPath[MAX_PATH];
-    GetTempPathW(MAX_PATH, tempDir);
-    swprintf(basePngPath, MAX_PATH, L"%stemp_receipt_%lu", tempDir, GetCurrentProcessId());
+    GetModuleFileNameW(NULL, exePath, MAX_PATH);
+    wchar_t* lastSlash = wcsrchr(exePath, L'\\');
+    if (lastSlash != NULL) {
+        *lastSlash = L'\0';
+    }
+    swprintf(basePngPath, MAX_PATH, L"%s\\temp_receipt_%lu", exePath, GetCurrentProcessId());
 
     // 1. Ghostscript で PS をページごとの PNG へ一括変換
     if (ConvertPsToPng(psPath, basePngPath)) {
@@ -320,8 +369,10 @@ int wmain(int argc, wchar_t* argv[]) {
                             GdipDisposeImage(bitmap);
                         }
 
-                        // 印刷済みのページ画像を削除
-                        DeleteFileW(pagePngPath);
+                        // デバッグモードでない場合のみ印刷済みのページ画像を削除
+                        if (g_config.debug_mode == 0) {
+                            DeleteFileW(pagePngPath);
+                        }
                         page++;
                     }
 
@@ -334,7 +385,13 @@ int wmain(int argc, wchar_t* argv[]) {
         }
     }
 
-    DeleteFileW(psPath);
-
+    // デバッグモードでない場合のみ PS ファイルを削除
+    if (g_config.debug_mode == 0) {
+        DeleteFileW(psPath);
+    }
+    
+    // 印刷終了後に POSTEXEC コマンドを実行
+    ExecutePostCmd();
+    
     return 0;
 }
